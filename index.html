@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Tracker AI</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:#f5f6f8;color:#1d2430;display:grid;grid-template-columns:320px 1fr;min-height:100vh}
+aside{background:#fff;border-right:1px solid #e3e6ec;padding:20px;height:100vh;overflow:auto;position:sticky;top:0}
+main{padding:28px;max-width:820px;width:100%}
+h1{font-size:20px;margin:0 0 16px;color:#8a1f35}
+input,textarea,select{font:inherit;padding:10px;border:1px solid #d5d9e0;border-radius:8px;background:#fff}
+input,textarea{width:100%;margin:5px 0}
+aside select{width:100%;margin-bottom:8px}
+.panel{background:#fff;border:1px solid #e3e6ec;border-radius:12px;padding:20px;margin-bottom:20px}
+.panel h2{margin:0 0 10px;font-size:18px}
+.file{display:block;font-size:14px;margin:6px 0}
+.file input{width:auto;border:0}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}
+button{font:inherit;cursor:pointer}
+#add{padding:11px 20px;border:0;border-radius:8px;background:#8a1f35;color:#fff}
+button:disabled{opacity:.5}
+#stats{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:12px}
+.stat{background:#f5f6f8;border-radius:8px;padding:8px;font-size:12px;text-align:center}
+.job{display:block;width:100%;text-align:left;background:#fff;border:1px solid #e3e6ec;border-radius:10px;padding:10px;margin-bottom:8px}
+.job.on{border-color:#8a1f35;background:#fbf1f3}
+.job b,.job small{display:block}
+.job small{color:#667085;margin-top:3px}
+meter{width:100%;height:14px}
+a{margin-left:6px}
+@media(max-width:760px){body{display:block}aside{height:auto;position:static}main{padding:16px}}
+</style>
+<aside>
+  <h1>Job Tracker AI</h1>
+  <div id="stats"></div>
+  <select id="view" aria-label="Filter by status"><option value="">All statuses</option></select>
+  <select id="filter" aria-label="Filter by company"><option value="">All companies</option></select>
+  <div id="list"></div>
+</aside>
+<main>
+  <section class="panel">
+    <h2>Check a job</h2>
+    <input id="company" list="companies" placeholder="Company (optional with a link)" autocomplete="off">
+    <datalist id="companies"></datalist>
+    <input id="role" placeholder="Role (optional with a link)">
+    <textarea id="jd" rows="4" placeholder="Paste a job link (https://...) or the job description"></textarea>
+    <label class="file">Upload resume (PDF): <input type="file" id="pdf" accept="application/pdf"></label>
+    <textarea id="resume" rows="4" placeholder="Resume text (filled from your PDF, or paste it)"></textarea>
+    <div class="row"><label>Save as <select id="status"></select></label><button id="add">Analyze and save</button></div>
+  </section>
+  <section class="panel" id="detail"></section>
+</main>
+<script>
+const API = "https://lot6f331be.execute-api.us-east-2.amazonaws.com/apps";
+const KEY = prompt("Passcode");
+let selected = "";
+const STAGES = ["Just checking", "Applied", "Interview", "Offer", "Rejected"];
+const $ = id => document.getElementById(id);
+async function call(method, body) {
+  const r = await fetch(API, {method, headers: {"content-type": "application/json", "x-app-key": KEY},
+    body: body && JSON.stringify(body)});
+  const data = await r.json();
+  if (!r.ok) { alert(data.error || data.message || "Error " + r.status); throw new Error(r.status); }
+  return data;
+}
+function el(tag, text, cls) { const e = document.createElement(tag); e.textContent = text || ""; if (cls) e.className = cls; return e; }
+STAGES.forEach(s => { $("status").add(new Option(s, s)); $("view").add(new Option(s, s)); });
+function show(a) {
+  if (!a) return $("detail").replaceChildren(el("p", "No job selected. Check a job above, or pick one from the side column."));
+  const bar = document.createElement("meter"); bar.max = 100; bar.low = 50; bar.high = 75; bar.optimum = 100; bar.value = a.score;
+  const pick = document.createElement("select");
+  STAGES.forEach(s => pick.add(new Option(s, s, false, s === a.status)));
+  pick.onchange = async () => { await call("PUT", {id: a.id, status: pick.value}); load(); };
+  const why = a.score >= 75 ? "Why it is a good match: " : a.score >= 50 ? "Why it is a partial match: " : "Why it is not a good match: ";
+  const nodes = [el("h2", `${a.company}: ${a.role} (${a.score}% match)`), bar, el("p", a.summary),
+    el("p", a.reason ? why + a.reason : ""), el("p", "Gaps: " + a.gaps), el("small", "Added " + a.date + " "), pick];
+  if (a.link && a.link.startsWith("https://")) {
+    const l = el("a", " View posting"); l.href = a.link; l.target = "_blank"; l.rel = "noopener"; nodes.push(l);
+  }
+  $("detail").replaceChildren(...nodes);
+}
+let apps = [];
+function render() {
+  $("stats").replaceChildren(...STAGES.map(s => el("div", `${s}: ${apps.filter(a => a.status === s).length}`, "stat")));
+  const saved = [...new Set(apps.map(a => a.company))].sort();
+  const chosen = saved.includes($("filter").value) ? $("filter").value : "";
+  $("filter").replaceChildren(new Option("All companies", ""), ...saved.map(c => new Option(c, c)));
+  $("filter").value = chosen;
+  const shown = apps.filter(a => (!chosen || a.company === chosen) && (!$("view").value || a.status === $("view").value))
+    .sort((a, b) => b.score - a.score);
+  if (!shown.some(a => a.id === selected)) selected = shown.length ? shown[0].id : "";
+  $("list").replaceChildren(...shown.map(a => {
+    const item = el("button", "", a.id === selected ? "job on" : "job");
+    item.append(el("b", a.company), el("small", a.role), el("small", `${a.score}% match · ${a.status}`));
+    item.onclick = () => { selected = a.id; render(); };
+    return item;
+  }));
+  show(shown.find(a => a.id === selected));
+}
+async function load() { apps = await call("GET"); render(); }
+$("filter").onchange = $("view").onchange = () => render();
+let timer;
+$("company").oninput = () => {
+  clearTimeout(timer);
+  const q = $("company").value.trim();
+  if (q.length < 2) return $("companies").replaceChildren();
+  timer = setTimeout(async () => {
+    const url = "https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&type=item&limit=20&origin=*&search=" + encodeURIComponent(q);
+    const found = (await (await fetch(url)).json()).search;
+    if (q !== $("company").value.trim()) return;
+    const business = /company|corporation|business|firm|bank|startup|retailer|manufacturer|platform|organi[sz]ation|enterprise|consultancy/i;
+    const names = found.filter(f => business.test(f.description || "")).map(f => f.label);
+    $("companies").replaceChildren(...[...new Set(names)].map(n => new Option(n, n)));
+  }, 300);
+};
+$("pdf").onchange = async () => {
+  const file = $("pdf").files[0];
+  if (!file) return;
+  $("add").disabled = true;
+  $("resume").value = "";
+  try {
+    const base = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/";
+    const pdfjs = await import(base + "pdf.min.mjs");
+    pdfjs.GlobalWorkerOptions.workerSrc = base + "pdf.worker.min.mjs";
+    const doc = await pdfjs.getDocument({data: await file.arrayBuffer(), isEvalSupported: false}).promise;
+    let text = "";
+    for (let n = 1; n <= doc.numPages; n++) {
+      const content = await (await doc.getPage(n)).getTextContent();
+      text += content.items.map(i => i.str + (i.hasEOL ? "\n" : "")).join("") + "\n";
+    }
+    if (!text.trim()) alert("No text found. This PDF may be a scanned image, so paste your resume instead.");
+    $("resume").value = text.trim();
+  } catch (e) {
+    alert("Could not read that PDF. Paste your resume text instead.");
+  } finally { $("add").disabled = false; }
+};
+$("add").onclick = async () => {
+  $("add").disabled = true;
+  try {
+    const made = await call("POST", {status: $("status").value, company: $("company").value, role: $("role").value,
+      jd: $("jd").value, resume: $("resume").value});
+    selected = made.id; $("view").value = $("filter").value = "";
+    await load();
+  } finally { $("add").disabled = false; }
+};
+load();
+</script>
